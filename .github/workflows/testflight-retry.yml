@@ -1,0 +1,40 @@
+# Rilancia "4. Build Trio" finché GitHub assegna un Mac. Non tocca l'app.
+name: Retry TestFlight
+on:
+  workflow_dispatch:
+permissions:
+  actions: write
+concurrency:
+  group: testflight-retry
+  cancel-in-progress: true
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish until a Mac runner takes the job
+        run: |
+          for attempt in $(seq 1 12); do
+            since=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
+            gh workflow enable build_trio.yml || true
+            gh workflow run build_trio.yml --ref main
+            id=""
+            for i in $(seq 1 30); do
+              sleep 10
+              id=$(gh run list --workflow build_trio.yml --event workflow_dispatch --branch main --limit 5 --json databaseId,createdAt --jq "map(select(.createdAt >= \"$since\")) | last | .databaseId // empty") || true
+              [ -n "$id" ] && break
+            done
+            [ -n "$id" ] || { echo "::error::Run not found"; exit 1; }
+            while [ "$(gh run view "$id" --json status --jq .status)" != "completed" ]; do sleep 60; done
+            result=$(gh run view "$id" --json conclusion --jq .conclusion)
+            if [ "$result" = "success" ]; then echo "Published by run $id"; exit 0; fi
+            steps=$(gh run view "$id" --json jobs --jq '[.jobs[] | select(.name == "Build" and .conclusion != "skipped")] | if length == 0 then "missing" else [.[] | .steps[]] | length end')
+            [ "$steps" = "0" ] || { echo "::error::Failed before or after the Mac job started"; exit 1; }
+            echo "No Mac runner (attempt $attempt)"
+            sleep 600
+          done
+          echo "::error::No Mac runner after 12 attempts"
+          exit 1
